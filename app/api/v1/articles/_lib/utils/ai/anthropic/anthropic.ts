@@ -141,7 +141,7 @@ function getToolForMode(mode: string): Tool {
     case "entities":
       return {
         name: "record_article_entities",
-        description: "Record high-confidence entities mentioned in the article.",
+        description: "Record high-confidence entities and thematic topics from the article.",
         input_schema: {
           type: "object",
           properties: {
@@ -151,7 +151,10 @@ function getToolForMode(mode: string): Tool {
                 type: "object",
                 properties: {
                   name: { type: "string" },
-                  type: { type: "string", enum: ["person", "place", "organization", "event", "other"] },
+                  type: {
+                    type: "string",
+                    enum: ["person", "place", "organization", "event", "topic", "other"],
+                  },
                   mention: { type: "string" },
                   confidence: { type: "number", description: "Confidence from 0 to 1." },
                 },

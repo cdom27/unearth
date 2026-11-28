@@ -8,6 +8,7 @@ import {
   doublePrecision,
   pgEnum,
   index,
+  uniqueIndex,
   boolean,
   integer,
   type AnyPgColumn,
@@ -150,6 +151,7 @@ export const entityTypeEnum = pgEnum("entity_type", [
   "place",
   "organization",
   "event",
+  "topic",
   "other",
 ]);
 export const entityExtractionStatusEnum = pgEnum("entity_extraction_status", [
@@ -188,6 +190,28 @@ export const entities = pgTable(
   ],
 );
 
+export const entityAliases = pgTable(
+  "entity_aliases",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    entityId: uuid("entity_id")
+      .notNull()
+      .references(() => entities.id, { onDelete: "cascade" }),
+    alias: text("alias").notNull(),
+    normalizedAlias: text("normalized_alias").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("entity_aliases_entity_normalized_unique").on(
+      table.entityId,
+      table.normalizedAlias,
+    ),
+    index("entity_aliases_normalized_idx").on(table.normalizedAlias),
+  ],
+);
+
 export const entityExtractionRuns = pgTable(
   "entity_extraction_runs",
   {
@@ -217,6 +241,7 @@ export const entityExtractionRuns = pgTable(
       .defaultNow(),
   },
   (table) => [
+    uniqueIndex("entity_extraction_runs_article_unique").on(table.articleId),
     index("entity_extraction_runs_status_created_idx").on(
       table.status,
       table.createdAt,
@@ -252,6 +277,11 @@ export const articleEntities = pgTable(
       .defaultNow(),
   },
   (table) => [
+    uniqueIndex("article_entities_run_entity_mention_unique").on(
+      table.runId,
+      table.entityId,
+      table.mention,
+    ),
     index("article_entities_article_idx").on(table.articleId),
     index("article_entities_entity_idx").on(table.entityId),
     index("article_entities_run_idx").on(table.runId),

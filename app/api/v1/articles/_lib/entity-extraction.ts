@@ -1,12 +1,30 @@
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { db, neonSql } from "@/app/_lib/db/client";
-import { articleEntities, entities, entityExtractionRuns } from "@/app/_lib/db/schema";
+import {
+  articleEntities,
+  entities,
+  entityAliases,
+  entityExtractionRuns,
+} from "@/app/_lib/db/schema";
 import { anthropic } from "./utils/ai/anthropic/anthropic";
 import { slugify } from "./utils/slugify";
 
 const MODEL = "claude-haiku-4-5" as const;
 const MAX_TEXT_LENGTH = 18_000;
-type Candidate = { name: string; type: "person" | "place" | "organization" | "event" | "other"; mention: string; confidence: number };
+const ENTITY_TYPES = [
+  "person",
+  "place",
+  "organization",
+  "event",
+  "topic",
+  "other",
+] as const;
+type Candidate = {
+  name: string;
+  type: (typeof ENTITY_TYPES)[number];
+  mention: string;
+  confidence: number;
+};
 const normalize = (value: string) => value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("en").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 export async function enqueueEntityExtraction(articleId: string, analysisJobId: string) {
@@ -21,11 +39,35 @@ async function resolveEntity(candidate: Candidate) {
   if (!normalizedName) return null;
   const exact = await db.query.entities.findFirst({ where: (e, { and, eq, isNull }) => and(eq(e.normalizedName, normalizedName), eq(e.type, candidate.type), isNull(e.mergedIntoEntityId)) });
   if (exact) return exact;
+
+  const [aliasMatch] = await db
+    .select({ entity: entities })
+    .from(entityAliases)
+    .innerJoin(entities, eq(entityAliases.entityId, entities.id))
+    .where(
+      and(
+        eq(entityAliases.normalizedAlias, normalizedName),
+        eq(entities.type, candidate.type),
+        isNull(entities.mergedIntoEntityId),
+      ),
+    )
+    .limit(1);
+  if (aliasMatch) return aliasMatch.entity;
+
   const base = slugify(candidate.name) || "entity";
   const slug = `${base}-${candidate.type}-${normalizedName.replaceAll(" ", "-").slice(0, 24)}`;
   const [created] = await db.insert(entities).values({ name: candidate.name.trim(), normalizedName, slug, type: candidate.type }).onConflictDoNothing({ target: entities.slug }).returning();
   if (created) return created;
   return (await db.query.entities.findFirst({ where: (e, { eq }) => eq(e.slug, slug) })) ?? null;
+}
+
+async function rememberAlias(entityId: string, value: string) {
+  const normalizedAlias = normalize(value);
+  if (!normalizedAlias) return;
+  await db
+    .insert(entityAliases)
+    .values({ entityId, alias: value.trim(), normalizedAlias })
+    .onConflictDoNothing();
 }
 
 async function executeRun(run: typeof entityExtractionRuns.$inferSelect) {
@@ -39,11 +81,23 @@ async function executeRun(run: typeof entityExtractionRuns.$inferSelect) {
     const candidates = value.entities.filter((item): item is Candidate => {
       if (!item || typeof item !== "object") return false;
       const c = item as Record<string, unknown>;
-      return typeof c.name === "string" && typeof c.mention === "string" && c.mention.length > 0 && ["person", "place", "organization", "event", "other"].includes(String(c.type)) && typeof c.confidence === "number" && Number.isFinite(c.confidence) && c.confidence >= 0.55 && c.confidence <= 1;
+      return (
+        typeof c.name === "string" &&
+        c.name.trim().length > 0 &&
+        typeof c.mention === "string" &&
+        c.mention.trim().length > 0 &&
+        ENTITY_TYPES.includes(c.type as (typeof ENTITY_TYPES)[number]) &&
+        typeof c.confidence === "number" &&
+        Number.isFinite(c.confidence) &&
+        c.confidence >= 0.55 &&
+        c.confidence <= 1
+      );
     });
     for (const candidate of candidates) {
       const entity = await resolveEntity(candidate);
       if (!entity) continue;
+      await rememberAlias(entity.id, candidate.name);
+      await rememberAlias(entity.id, candidate.mention);
       await db.insert(articleEntities).values({ runId: run.id, articleId: article.id, entityId: entity.id, mention: candidate.mention.slice(0, 500), confidence: candidate.confidence, metadata: { extractedName: candidate.name } }).onConflictDoNothing();
     }
     await db.update(entityExtractionRuns).set({ status: "completed", completedAt: new Date(), updatedAt: new Date(), metadata: { ...response.meta, candidateCount: candidates.length, inputCharacters: text.length } }).where(eq(entityExtractionRuns.id, run.id));
