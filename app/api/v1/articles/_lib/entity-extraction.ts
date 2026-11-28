@@ -2,6 +2,8 @@ import { and, eq, isNull } from "drizzle-orm";
 import { db, neonSql } from "@/app/_lib/db/client";
 import {
   articleEntities,
+  ENTITY_TYPES,
+  type EntityType,
   entities,
   entityAliases,
   entityExtractionRuns,
@@ -11,17 +13,9 @@ import { slugify } from "./utils/slugify";
 
 const MODEL = "claude-haiku-4-5" as const;
 const MAX_TEXT_LENGTH = 18_000;
-const ENTITY_TYPES = [
-  "person",
-  "place",
-  "organization",
-  "event",
-  "topic",
-  "other",
-] as const;
 type Candidate = {
   name: string;
-  type: (typeof ENTITY_TYPES)[number];
+  type: EntityType;
   mention: string;
   confidence: number;
 };
@@ -86,7 +80,7 @@ async function executeRun(run: typeof entityExtractionRuns.$inferSelect) {
         c.name.trim().length > 0 &&
         typeof c.mention === "string" &&
         c.mention.trim().length > 0 &&
-        ENTITY_TYPES.includes(c.type as (typeof ENTITY_TYPES)[number]) &&
+        ENTITY_TYPES.includes(c.type as EntityType) &&
         typeof c.confidence === "number" &&
         Number.isFinite(c.confidence) &&
         c.confidence >= 0.55 &&

@@ -154,6 +154,8 @@ export const entityTypeEnum = pgEnum("entity_type", [
   "topic",
   "other",
 ]);
+export const ENTITY_TYPES = entityTypeEnum.enumValues;
+export type EntityType = (typeof ENTITY_TYPES)[number];
 export const entityExtractionStatusEnum = pgEnum("entity_extraction_status", [
   "queued",
   "running",
@@ -277,10 +279,9 @@ export const articleEntities = pgTable(
       .defaultNow(),
   },
   (table) => [
-    uniqueIndex("article_entities_run_entity_mention_unique").on(
+    uniqueIndex("article_entities_run_entity_unique").on(
       table.runId,
       table.entityId,
-      table.mention,
     ),
     index("article_entities_article_idx").on(table.articleId),
     index("article_entities_entity_idx").on(table.entityId),
