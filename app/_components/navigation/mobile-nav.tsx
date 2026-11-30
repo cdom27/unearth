@@ -50,7 +50,7 @@ export default function MobileNav() {
               >
                 {Icon && (
                   <Icon
-                    className={`size-4 ${isActive ? "text-brand-500" : "text-clay-50"}`}
+                    className={`${link.label === "Topics" ? "size-5" : "size-4"} ${isActive ? "text-brand-500" : "text-clay-50"}`}
                     filled={isActive}
                   />
                 )}
