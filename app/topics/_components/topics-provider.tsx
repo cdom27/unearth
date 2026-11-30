@@ -95,6 +95,7 @@ export function TopicsProvider({
   const setPage = useCallback(
     (nextPage: number) => {
       if (nextPage < 1) return;
+      window.scrollTo({ top: 0, behavior: "smooth" });
       setCurrentPage(nextPage);
       updateUrl(search, type, sort, nextPage);
     },
