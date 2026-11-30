@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { db, neonSql } from "@/app/_lib/db/client";
 import {
@@ -9,7 +10,7 @@ import {
   entityExtractionRuns,
 } from "@/app/_lib/db/schema";
 import { anthropic } from "./utils/ai/anthropic/anthropic";
-import { slugify } from "./utils/slugify";
+import { slugifyBase } from "./utils/slugify";
 
 const MODEL = "claude-haiku-4-5" as const;
 const MAX_TEXT_LENGTH = 18_000;
@@ -48,11 +49,41 @@ async function resolveEntity(candidate: Candidate) {
     .limit(1);
   if (aliasMatch) return aliasMatch.entity;
 
-  const base = slugify(candidate.name) || "entity";
-  const slug = `${base}-${candidate.type}-${normalizedName.replaceAll(" ", "-").slice(0, 24)}`;
-  const [created] = await db.insert(entities).values({ name: candidate.name.trim(), normalizedName, slug, type: candidate.type }).onConflictDoNothing({ target: entities.slug }).returning();
-  if (created) return created;
-  return (await db.query.entities.findFirst({ where: (e, { eq }) => eq(e.slug, slug) })) ?? null;
+  const baseSlug = slugifyBase(candidate.name) || "entity";
+  const disambiguator = createHash("sha256")
+    .update(`${candidate.type}:${normalizedName}`)
+    .digest("hex");
+  const slugCandidates = [
+    baseSlug,
+    `${baseSlug}-${disambiguator.slice(0, 6)}`,
+    `${baseSlug}-${disambiguator}`,
+  ];
+
+  for (const slug of slugCandidates) {
+    const [created] = await db
+      .insert(entities)
+      .values({
+        name: candidate.name.trim(),
+        normalizedName,
+        slug,
+        type: candidate.type,
+      })
+      .onConflictDoNothing()
+      .returning();
+    if (created) return created;
+
+    const matchingEntity = await db.query.entities.findFirst({
+      where: (e, { and, eq, isNull }) =>
+        and(
+          eq(e.normalizedName, normalizedName),
+          eq(e.type, candidate.type),
+          isNull(e.mergedIntoEntityId),
+        ),
+    });
+    if (matchingEntity) return matchingEntity;
+  }
+
+  throw new Error(`Unable to allocate a unique slug for ${candidate.name}`);
 }
 
 async function rememberAlias(entityId: string, value: string) {

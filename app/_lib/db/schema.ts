@@ -187,6 +187,10 @@ export const entities = pgTable(
       .defaultNow(),
   },
   (table) => [
+    uniqueIndex("entities_normalized_type_unique").on(
+      table.normalizedName,
+      table.type,
+    ),
     index("entities_normalized_name_idx").on(table.normalizedName),
     index("entities_type_name_idx").on(table.type, table.name),
   ],

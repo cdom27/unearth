@@ -7,14 +7,18 @@ function nanoId(length: number) {
   return id;
 }
 
-export function slugify(title: string) {
-  const slugifiedTitle = title
+export function slugifyBase(title: string) {
+  return title
     .toLowerCase()
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .replace(/--+/g, "-");
+}
+
+export function slugify(title: string) {
+  const slugifiedTitle = slugifyBase(title);
 
   const id = nanoId(6);
 
