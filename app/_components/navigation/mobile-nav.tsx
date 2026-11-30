@@ -32,6 +32,7 @@ export default function MobileNav() {
   const { data: session } = authClient.useSession();
   const accountHref = session ? "/account" : "/login";
   const accountLabel = session ? "Account" : "Login";
+  const isAccountActive = pathname === accountHref;
 
   return (
     <nav className="fixed inset-x-0 bottom-0 z-30 w-full max-w-full bg-clay-900 text-clay-50 sm:hidden">
@@ -63,9 +64,14 @@ export default function MobileNav() {
         <li className="order-5">
           <Link
             href={accountHref}
-            className="flex flex-col items-center gap-1 px-2 py-3 text-clay-50 transition-colors"
+            className={`flex flex-col items-center gap-1 px-2 py-3 transition-colors ${
+              isAccountActive ? "text-clay-100" : "text-clay-50"
+            }`}
           >
-            <UserIcon className="size-4 text-clay-50" filled={false} />
+            <UserIcon
+              className={`size-4 ${isAccountActive ? "text-brand-500" : "text-clay-50"}`}
+              filled={isAccountActive}
+            />
             <span className="text-xs font-medium">{accountLabel}</span>
           </Link>
         </li>
