@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import GridIcon from "../_components/icons/grid";
+import TopicDiscovery from "../_components/icons/topic-discovery";
 import type { EntityIndexSort, EntityType } from "../_lib/types/entities";
 import TopicsControls from "./_components/topics-controls";
 import TopicsGallery from "./_components/topics-gallery";
@@ -76,9 +76,7 @@ export default async function Topics({ searchParams }: PageProps<"/topics">) {
             topic.
           </p>
         </div>
-        <div className="flex items-center justify-center rounded-sm bg-brand-500 p-10 text-clay-900 sm:p-14">
-          <GridIcon className="size-32 sm:size-44" filled />
-        </div>
+        <TopicDiscovery />
       </section>
 
       <article className="mx-4 mt-4 flex flex-col gap-12 pt-4 sm:mx-12 sm:mt-6 sm:pt-6 md:mt-10 lg:mx-18 xl:mx-24 xl:mt-16 2xl:mx-auto 2xl:mt-22 2xl:max-w-325">
