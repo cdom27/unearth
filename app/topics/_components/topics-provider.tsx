@@ -54,7 +54,7 @@ export function TopicsProvider({
       const params = new URLSearchParams();
       if (nextSearch) params.set("q", nextSearch);
       if (nextType !== "all") params.set("type", nextType);
-      if (nextSort !== "name") params.set("sort", nextSort);
+      if (nextSort !== "articleCount") params.set("sort", nextSort);
       if (nextPage > 1) params.set("page", String(nextPage));
 
       const query = params.toString();

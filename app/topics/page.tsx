@@ -49,7 +49,7 @@ function resolveType(value: string | string[] | undefined): EntityType | "all" {
 function resolveSort(value: string | string[] | undefined): EntityIndexSort {
   return typeof value === "string" && SORTS.includes(value as EntityIndexSort)
     ? (value as EntityIndexSort)
-    : "name";
+    : "articleCount";
 }
 
 export default async function Topics({ searchParams }: PageProps<"/topics">) {

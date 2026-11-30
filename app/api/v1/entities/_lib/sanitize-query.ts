@@ -73,7 +73,7 @@ export function sanitizeEntityIndexQuery(
       : undefined,
     sort: sort && ENTITY_SORTS.includes(sort as EntityIndexQuery["sort"])
       ? (sort as EntityIndexQuery["sort"])
-      : "name",
+      : "articleCount",
   };
 }
 

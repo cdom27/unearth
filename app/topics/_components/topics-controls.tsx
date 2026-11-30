@@ -17,8 +17,8 @@ const typeOptions: Array<{ value: TopicType; label: string }> = [
 ];
 
 const sortOptions: Array<{ value: EntityIndexSort; label: string }> = [
-  { value: "name", label: "Name" },
   { value: "articleCount", label: "Most articles" },
+  { value: "name", label: "Name" },
   { value: "recent", label: "Recently covered" },
 ];
 
