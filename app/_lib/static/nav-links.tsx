@@ -17,4 +17,8 @@ export const navLinks: NavLink[] = [
     href: "/media-ratings",
     label: "Ratings",
   },
+  {
+    href: "/topics",
+    label: "Topics",
+  },
 ];

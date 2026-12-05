@@ -59,6 +59,7 @@ export function MediaRatingsProvider({
   const setPage = useCallback(
     (nextPage: number) => {
       if (nextPage < 1) return;
+      window.scrollTo({ top: 0, behavior: "smooth" });
       setCurrentPage(nextPage);
       updateUrl(search, nextPage);
     },

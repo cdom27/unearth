@@ -1,5 +1,6 @@
 import { neonSql } from "@/app/_lib/db/client";
 import { analyzeArticle } from "./service";
+import { enqueueEntityExtraction, processEntityExtractionQueue } from "./entity-extraction";
 
 export type QueueOwner = { userId: string | null; guestIdHash: string | null };
 
@@ -117,6 +118,11 @@ export async function processOwnerQueue(owner: QueueOwner, role: string) {
         await neonSql`UPDATE analysis_jobs SET status = 'failed', progress = 100, message = ${result.error}, completed_at = now(), updated_at = now() WHERE id = ${job.id}`;
       } else {
         await neonSql`UPDATE analysis_jobs SET status = 'completed', progress = 100, message = 'Analysis complete', result_slug = ${result.slug}, completed_at = now(), updated_at = now() WHERE id = ${job.id}`;
+        const article = await neonSql`SELECT id FROM articles WHERE url = ${job.articleUrl} LIMIT 1`;
+        if (article[0]) {
+          await enqueueEntityExtraction(String((article[0] as { id: string }).id), job.id);
+          await processEntityExtractionQueue();
+        }
       }
     } catch (error) {
       console.error("Analysis queue job failed:", job.id, error);

@@ -18,6 +18,9 @@ export default function Header() {
   const [hoveredLink, setHoveredLink] = useState<string | null>(null);
   const pathname = usePathname();
   const { data: session } = authClient.useSession();
+  const accountHref = session ? "/account" : "/login";
+  const accountLabel = session ? "Account" : "Login";
+  const isAccountActive = pathname === accountHref;
 
   return (
     <header>
@@ -98,11 +101,13 @@ export default function Header() {
           <ul className="flex flex-col gap-4">
             <li className="flex">
               <Link
-                href={session ? "/account" : "/login"}
+                href={accountHref}
                 onClick={() => setIsOpen(false)}
-                className="text-2xl w-full p-2 border-b border-clay-800 text-clay-100"
+                className={`text-2xl w-full p-2 border-b border-clay-800 transition-colors duration-300 ${
+                  isAccountActive ? "text-brand-500" : "text-clay-100"
+                }`}
               >
-                {session ? "Account" : "Login"}
+                {accountLabel}
               </Link>
             </li>
             {menuLinks.map((cat) => (

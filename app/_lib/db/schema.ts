@@ -8,8 +8,10 @@ import {
   doublePrecision,
   pgEnum,
   index,
+  uniqueIndex,
   boolean,
   integer,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
 import type { Claim } from "@/app/api/v1/articles/_lib/types/claim";
@@ -144,6 +146,153 @@ export const analysisJobs = pgTable(
   ],
 );
 
+export const entityTypeEnum = pgEnum("entity_type", [
+  "person",
+  "place",
+  "organization",
+  "event",
+  "topic",
+  "other",
+]);
+export const ENTITY_TYPES = entityTypeEnum.enumValues;
+export type EntityType = (typeof ENTITY_TYPES)[number];
+export const entityExtractionStatusEnum = pgEnum("entity_extraction_status", [
+  "queued",
+  "running",
+  "completed",
+  "failed",
+]);
+
+export const entities = pgTable(
+  "entities",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    name: text("name").notNull(),
+    normalizedName: text("normalized_name").notNull(),
+    slug: text("slug").notNull().unique(),
+    type: entityTypeEnum("type").notNull(),
+    mergedIntoEntityId: uuid("merged_into_entity_id").references(
+      (): AnyPgColumn => entities.id,
+      { onDelete: "set null" },
+    ),
+    metadata: jsonb("metadata")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("entities_normalized_type_unique").on(
+      table.normalizedName,
+      table.type,
+    ),
+    index("entities_normalized_name_idx").on(table.normalizedName),
+    index("entities_type_name_idx").on(table.type, table.name),
+  ],
+);
+
+export const entityAliases = pgTable(
+  "entity_aliases",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    entityId: uuid("entity_id")
+      .notNull()
+      .references(() => entities.id, { onDelete: "cascade" }),
+    alias: text("alias").notNull(),
+    normalizedAlias: text("normalized_alias").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("entity_aliases_entity_normalized_unique").on(
+      table.entityId,
+      table.normalizedAlias,
+    ),
+    index("entity_aliases_normalized_idx").on(table.normalizedAlias),
+  ],
+);
+
+export const entityExtractionRuns = pgTable(
+  "entity_extraction_runs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    articleId: uuid("article_id")
+      .notNull()
+      .references(() => articles.id, { onDelete: "cascade" }),
+    analysisJobId: uuid("analysis_job_id").references(() => analysisJobs.id, {
+      onDelete: "set null",
+    }),
+    status: entityExtractionStatusEnum("status").notNull().default("queued"),
+    model: text("model"),
+    promptVersion: text("prompt_version").notNull().default("v1"),
+    attempts: integer("attempts").notNull().default(0),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    error: text("error"),
+    metadata: jsonb("metadata")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("entity_extraction_runs_article_unique").on(table.articleId),
+    index("entity_extraction_runs_status_created_idx").on(
+      table.status,
+      table.createdAt,
+    ),
+    index("entity_extraction_runs_article_created_idx").on(
+      table.articleId,
+      table.createdAt,
+    ),
+  ],
+);
+
+export const articleEntities = pgTable(
+  "article_entities",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => entityExtractionRuns.id, { onDelete: "cascade" }),
+    articleId: uuid("article_id")
+      .notNull()
+      .references(() => articles.id, { onDelete: "cascade" }),
+    entityId: uuid("entity_id")
+      .notNull()
+      .references(() => entities.id, { onDelete: "restrict" }),
+    mention: text("mention").notNull(),
+    confidence: doublePrecision("confidence").notNull(),
+    metadata: jsonb("metadata")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("article_entities_run_entity_unique").on(
+      table.runId,
+      table.entityId,
+    ),
+    index("article_entities_article_idx").on(table.articleId),
+    index("article_entities_entity_idx").on(table.entityId),
+    index("article_entities_run_idx").on(table.runId),
+  ],
+);
+
 export const usageEvents = pgTable(
   "usage_events",
   {
@@ -230,8 +379,14 @@ export const analysisReports = pgTable(
       table.analysisId,
       table.createdAt,
     ),
-    index("analysis_reports_user_created_idx").on(table.userId, table.createdAt),
-    index("analysis_reports_status_created_idx").on(table.status, table.createdAt),
+    index("analysis_reports_user_created_idx").on(
+      table.userId,
+      table.createdAt,
+    ),
+    index("analysis_reports_status_created_idx").on(
+      table.status,
+      table.createdAt,
+    ),
   ],
 );
 

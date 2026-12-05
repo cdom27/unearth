@@ -138,6 +138,33 @@ function getToolForMode(mode: string): Tool {
           required: ["claims"],
         },
       };
+    case "entities":
+      return {
+        name: "record_article_entities",
+        description: "Record high-confidence entities and thematic topics from the article.",
+        input_schema: {
+          type: "object",
+          properties: {
+            entities: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  type: {
+                    type: "string",
+                    enum: ["person", "place", "organization", "event", "topic", "other"],
+                  },
+                  mention: { type: "string" },
+                  confidence: { type: "number", description: "Confidence from 0 to 1." },
+                },
+                required: ["name", "type", "mention", "confidence"],
+              },
+            },
+          },
+          required: ["entities"],
+        },
+      };
     case "contentSuitability":
       return {
         name: "record_content_suitability",
@@ -168,6 +195,7 @@ export async function anthropic(
     | "rhetoricalEvidence"
     | "rhetoricalSynthesis"
     | "extract"
+    | "entities"
     | "contentSuitability",
   userMsg: string,
 ) {
