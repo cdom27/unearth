@@ -1,27 +1,32 @@
 import {
   and,
   asc,
+  avg,
+  count,
   desc,
   eq,
-  inArray,
+  gte,
   isNull,
+  isNotNull,
   sql,
   type SQL,
 } from "drizzle-orm";
 import { db } from "@/app/_lib/db/client";
 import {
   articleEntities,
+  analyses,
   articles,
   entities,
   entityAliases,
   entityExtractionRuns,
   sources,
 } from "@/app/_lib/db/schema";
-import {
-  sanitizeEntityArticleQuery,
-  sanitizeEntityIndexQuery,
-  type EntityArticleQuery,
-} from "./sanitize-query";
+import type {
+  TopicArticle,
+  TopicCoverageBias,
+  TopicPageResult,
+} from "@/app/_lib/types/topic-page";
+import { sanitizeEntityIndexQuery } from "./sanitize-query";
 
 const entitySearchCondition = (search: string | undefined): SQL | undefined => {
   if (!search) return undefined;
@@ -101,181 +106,236 @@ export async function getEntities(searchParams: URLSearchParams) {
   };
 }
 
-function buildArticleConditions(
-  entityId: string,
-  params?: EntityArticleQuery,
-): SQL[] {
-  const conditions: SQL[] = [
-    eq(articleEntities.entityId, entityId),
-    eq(entityExtractionRuns.status, "completed"),
-  ];
+const coverageBias = sql<string | null>`CASE
+  WHEN ${sources.bias} IN ('left', 'lean-left') THEN 'left'
+  WHEN ${sources.bias} = 'center' THEN 'center'
+  WHEN ${sources.bias} IN ('right', 'lean-right') THEN 'right'
+  ELSE NULL
+END`;
 
-  if (params?.sources?.length) {
-    conditions.push(inArray(sources.slug, params.sources));
-  }
-  if (params?.biases?.length) {
-    conditions.push(inArray(sources.bias, params.biases));
-  }
-  if (params?.factualReporting?.length) {
-    conditions.push(
-      inArray(sources.factualReporting, params.factualReporting),
-    );
-  }
-  if (params?.credibilities?.length) {
-    conditions.push(inArray(sources.credibility, params.credibilities));
-  }
+const cardBiasLabels: Record<
+  string,
+  "Left" | "Lean Left" | "Center" | "Lean Right" | "Right"
+> = {
+  left: "Left",
+  "lean-left": "Lean Left",
+  center: "Center",
+  "lean-right": "Lean Right",
+  right: "Right",
+};
 
-  return conditions;
+function toIsoString(value: Date | string | null | undefined) {
+  if (value == null) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-type RatingDimension = "bias" | "factualReporting" | "credibility";
-type RatingColumn =
-  | typeof sources.bias
-  | typeof sources.factualReporting
-  | typeof sources.credibility;
-
-async function getRatingBreakdown(
-  entityId: string,
-  dimension: RatingDimension,
-  column: RatingColumn,
-) {
-  const rows = await db
-    .select({
-      value: column,
-      sourceCount: sql<number>`count(distinct ${sources.id})`,
-      articleCount: sql<number>`count(distinct ${articles.id})`,
-    })
-    .from(articleEntities)
-    .innerJoin(
-      entityExtractionRuns,
-      eq(articleEntities.runId, entityExtractionRuns.id),
-    )
-    .innerJoin(articles, eq(articleEntities.articleId, articles.id))
-    .innerJoin(sources, eq(articles.sourceId, sources.id))
-    .where(
-      and(
-        eq(articleEntities.entityId, entityId),
-        eq(entityExtractionRuns.status, "completed"),
-      ),
-    )
-    .groupBy(column)
-    .orderBy(asc(column));
-
-  return {
-    dimension,
-    categories: rows.map((row) => ({
-      value: row.value ?? "Unknown",
-      sourceCount: Number(row.sourceCount),
-      articleCount: Number(row.articleCount),
-    })),
-  };
-}
-
-export async function getEntity(
+export async function getTopicPage(
   slug: string,
-  searchParams: URLSearchParams,
-) {
+): Promise<TopicPageResult | null> {
   const entity = await db.query.entities.findFirst({
     where: (candidate, { eq }) => eq(candidate.slug, slug),
   });
   if (!entity) return null;
 
   const canonical = entity.mergedIntoEntityId
-    ? (await db.query.entities.findFirst({
+    ? ((await db.query.entities.findFirst({
         where: (candidate, { eq }) =>
           eq(candidate.id, entity.mergedIntoEntityId!),
-      })) ?? entity
+      })) ?? entity)
     : entity;
-  const params = sanitizeEntityArticleQuery(searchParams);
-  const conditions = buildArticleConditions(canonical.id, params);
-  const allArticleConditions = buildArticleConditions(canonical.id);
-  const offset = (params.page - 1) * params.pageSize;
-  const orderBy =
-    params.sort === "oldest"
-      ? [asc(articles.publishedTime), asc(articles.id)]
-      : [desc(articles.publishedTime), desc(articles.id)];
+  const entityCondition = and(
+    eq(articleEntities.entityId, canonical.id),
+    eq(entityExtractionRuns.status, "completed"),
+  );
+  const nineMonthsAgo = sql<Date>`now() - interval '9 months'`;
+  const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
   const [
-    rows,
-    matchingArticlesQuery,
-    totalArticlesQuery,
-    bias,
-    factualReporting,
-    credibility,
-  ] =
-    await Promise.all([
-      db
-        .selectDistinct({
-          articleId: articles.id,
-          title: articles.title,
-          runId: entityExtractionRuns.id,
-          url: articles.url,
-          publishedTime: articles.publishedTime,
-          sourceName: sources.name,
-          sourceSlug: sources.slug,
-          sourceBias: sources.bias,
-          factualReporting: sources.factualReporting,
-          credibility: sources.credibility,
-          mention: articleEntities.mention,
-          confidence: articleEntities.confidence,
-        })
-        .from(articleEntities)
-        .innerJoin(
-          entityExtractionRuns,
-          eq(articleEntities.runId, entityExtractionRuns.id),
-        )
-        .innerJoin(articles, eq(articleEntities.articleId, articles.id))
-        .innerJoin(sources, eq(articles.sourceId, sources.id))
-        .where(and(...conditions))
-        .orderBy(...orderBy)
-        .limit(params.pageSize)
-        .offset(offset),
-      db
-        .select({ count: sql<number>`count(distinct ${articles.id})` })
-        .from(articleEntities)
-        .innerJoin(
-          entityExtractionRuns,
-          eq(articleEntities.runId, entityExtractionRuns.id),
-        )
-        .innerJoin(articles, eq(articleEntities.articleId, articles.id))
-        .innerJoin(sources, eq(articles.sourceId, sources.id))
-        .where(and(...conditions)),
-      db
-        .select({ count: sql<number>`count(distinct ${articles.id})` })
-        .from(articleEntities)
-        .innerJoin(
-          entityExtractionRuns,
-          eq(articleEntities.runId, entityExtractionRuns.id),
-        )
-        .innerJoin(articles, eq(articleEntities.articleId, articles.id))
-        .innerJoin(sources, eq(articles.sourceId, sources.id))
-        .where(and(...allArticleConditions)),
-      getRatingBreakdown(canonical.id, "bias", sources.bias),
-      getRatingBreakdown(
-        canonical.id,
-        "factualReporting",
-        sources.factualReporting,
-      ),
-      getRatingBreakdown(canonical.id, "credibility", sources.credibility),
-    ]);
+    latestAnalysisRows,
+    latestArticleRows,
+    recentArticleCountRows,
+    sourceRows,
+    factualityRows,
+    topSourceRows,
+    recentArticleRows,
+  ] = await Promise.all([
+    db
+      .select({ value: sql<Date | null>`max(${analyses.createdAt})` })
+      .from(articleEntities)
+      .innerJoin(
+        entityExtractionRuns,
+        eq(articleEntities.runId, entityExtractionRuns.id),
+      )
+      .innerJoin(articles, eq(articleEntities.articleId, articles.id))
+      .leftJoin(analyses, eq(analyses.articleId, articles.id))
+      .where(entityCondition),
+    db
+      .select({ value: sql<Date | null>`max(${articles.publishedTime})` })
+      .from(articleEntities)
+      .innerJoin(
+        entityExtractionRuns,
+        eq(articleEntities.runId, entityExtractionRuns.id),
+      )
+      .innerJoin(articles, eq(articleEntities.articleId, articles.id))
+      .where(entityCondition),
+    db
+      .select({ value: count(sql<number>`distinct ${articles.id}`) })
+      .from(articleEntities)
+      .innerJoin(
+        entityExtractionRuns,
+        eq(articleEntities.runId, entityExtractionRuns.id),
+      )
+      .innerJoin(articles, eq(articleEntities.articleId, articles.id))
+      .where(and(entityCondition, gte(articles.publishedTime, nineMonthsAgo))),
+    db
+      .selectDistinct({ id: sources.id, bias: sources.bias })
+      .from(articleEntities)
+      .innerJoin(
+        entityExtractionRuns,
+        eq(articleEntities.runId, entityExtractionRuns.id),
+      )
+      .innerJoin(articles, eq(articleEntities.articleId, articles.id))
+      .innerJoin(sources, eq(articles.sourceId, sources.id))
+      .where(entityCondition),
+    db
+      .select({
+        bias: coverageBias,
+        averageFactualScore: avg(analyses.factualScore),
+        analysisCount: count(sql<number>`distinct ${analyses.id}`),
+      })
+      .from(articleEntities)
+      .innerJoin(
+        entityExtractionRuns,
+        eq(articleEntities.runId, entityExtractionRuns.id),
+      )
+      .innerJoin(articles, eq(articleEntities.articleId, articles.id))
+      .innerJoin(sources, eq(articles.sourceId, sources.id))
+      .innerJoin(analyses, eq(analyses.articleId, articles.id))
+      .where(
+        and(
+          entityCondition,
+          isNotNull(analyses.factualScore),
+          eq(analyses.factualScoreStatus, "completed"),
+          sql`${coverageBias} IS NOT NULL`,
+        ),
+      )
+      .groupBy(coverageBias),
+    db
+      .select({
+        id: sources.id,
+        name: sources.name,
+        slug: sources.slug,
+        bias: sources.bias,
+        articleCount: count(sql<number>`distinct ${articles.id}`),
+      })
+      .from(articleEntities)
+      .innerJoin(
+        entityExtractionRuns,
+        eq(articleEntities.runId, entityExtractionRuns.id),
+      )
+      .innerJoin(articles, eq(articleEntities.articleId, articles.id))
+      .innerJoin(sources, eq(articles.sourceId, sources.id))
+      .where(and(entityCondition, gte(articles.publishedTime, sevenDaysAgo)))
+      .groupBy(sources.id)
+      .orderBy(
+        desc(count(sql<number>`distinct ${articles.id}`)),
+        asc(sources.name),
+      )
+      .limit(8),
+    db
+      .select({
+        title: articles.title,
+        byline: articles.byline,
+        thumbnailUrl: articles.thumbnailUrl,
+        publishedAt: articles.publishedTime,
+        excerpt: articles.excerpt,
+        url: articles.url,
+        sourceName: sources.name,
+        sourceBias: sources.bias,
+        slug: analyses.slug,
+      })
+      .from(articleEntities)
+      .innerJoin(
+        entityExtractionRuns,
+        eq(articleEntities.runId, entityExtractionRuns.id),
+      )
+      .innerJoin(articles, eq(articleEntities.articleId, articles.id))
+      .innerJoin(sources, eq(articles.sourceId, sources.id))
+      .leftJoin(analyses, eq(analyses.articleId, articles.id))
+      .where(entityCondition)
+      .orderBy(desc(articles.publishedTime), desc(articles.createdAt))
+      .limit(9),
+  ]);
 
-  const totalArticles = Number(totalArticlesQuery[0]?.count ?? 0);
-  const matchingArticleCount = Number(matchingArticlesQuery[0]?.count ?? 0);
+  const sourcesByBias: Record<TopicCoverageBias, number> = {
+    left: 0,
+    center: 0,
+    right: 0,
+  };
+  for (const source of sourceRows) {
+    if (source.bias === "left" || source.bias === "lean-left") {
+      sourcesByBias.left += 1;
+    } else if (source.bias === "center") {
+      sourcesByBias.center += 1;
+    } else if (source.bias === "right" || source.bias === "lean-right") {
+      sourcesByBias.right += 1;
+    }
+  }
+
+  const factualityCandidates = factualityRows
+    .filter(
+      (row): row is typeof row & { bias: TopicCoverageBias } =>
+        row.bias === "left" || row.bias === "center" || row.bias === "right",
+    )
+    .map((row) => ({
+      bias: row.bias,
+      averageFactualScore: Number(row.averageFactualScore),
+      analysisCount: Number(row.analysisCount),
+    }))
+    .sort(
+      (a, b) =>
+        b.averageFactualScore - a.averageFactualScore ||
+        b.analysisCount - a.analysisCount,
+    );
+
+  const recentArticles: TopicArticle[] = recentArticleRows.map((row) => ({
+    source: {
+      name: row.sourceName,
+      bias: cardBiasLabels[row.sourceBias] ?? null,
+    },
+    article: {
+      title: row.title,
+      byline: row.byline,
+      thumbnailUrl: row.thumbnailUrl,
+      publishedAt: row.publishedAt.toISOString(),
+      excerpt: row.excerpt,
+      url: row.url,
+    },
+    slug: row.slug,
+  }));
 
   return {
-    entity: canonical,
-    redirectFrom: entity.id === canonical.id ? null : entity.slug,
-    totalArticles,
-    sourceRatings: {
-      bias: bias.categories,
-      factualReporting: factualReporting.categories,
-      credibility: credibility.categories,
+    entity: {
+      id: canonical.id,
+      name: canonical.name,
+      slug: canonical.slug,
+      type: canonical.type,
     },
-    articles: rows,
-    matchingArticleCount,
-    page: params.page,
-    pageSize: params.pageSize,
-    totalPages: Math.ceil(matchingArticleCount / params.pageSize),
-    sort: params.sort,
+    redirectFrom: entity.id === canonical.id ? null : entity.slug,
+    latestAnalysisAt: toIsoString(latestAnalysisRows[0]?.value),
+    latestArticlePublishedAt: toIsoString(latestArticleRows[0]?.value),
+    articlesLast9Months: Number(recentArticleCountRows[0]?.value ?? 0),
+    coverage: {
+      totalSources: sourceRows.length,
+      sourcesByBias,
+    },
+    mostFactualGroup: factualityCandidates[0] ?? null,
+    topSources: topSourceRows.map((source) => ({
+      ...source,
+      bias: cardBiasLabels[source.bias] ?? null,
+      articleCount: Number(source.articleCount),
+    })),
+    recentArticles,
   };
 }

@@ -1,15 +1,16 @@
-import { NextRequest } from "next/server";
 import { apiResponse } from "@/app/api/_lib/build-response";
-import { getEntity } from "../_lib/service";
+import { getTopicPage } from "../_lib/service";
 
 export async function GET(
-  request: NextRequest,
+  _request: Request,
   context: RouteContext<"/api/v1/entities/[slug]">,
 ) {
   try {
     const { slug } = await context.params;
-    const data = await getEntity(slug, request.nextUrl.searchParams);
-    if (!data) return apiResponse({ message: "Entity not found", data: null }, 404);
+    const data = await getTopicPage(slug);
+    if (!data) {
+      return apiResponse({ message: "Entity not found", data: null }, 404);
+    }
     return apiResponse({ message: "Entity fetched", data });
   } catch (error) {
     console.error("Unable to fetch entity:", error);
