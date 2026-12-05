@@ -11,6 +11,7 @@ import {
   uniqueIndex,
   boolean,
   integer,
+  primaryKey,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
@@ -154,6 +155,11 @@ export const entityTypeEnum = pgEnum("entity_type", [
   "topic",
   "other",
 ]);
+export const digestFrequencyEnum = pgEnum("digest_frequency", [
+  "daily",
+  "every_three_days",
+  "weekly",
+]);
 export const ENTITY_TYPES = entityTypeEnum.enumValues;
 export type EntityType = (typeof ENTITY_TYPES)[number];
 export const entityExtractionStatusEnum = pgEnum("entity_extraction_status", [
@@ -290,6 +296,74 @@ export const articleEntities = pgTable(
     index("article_entities_article_idx").on(table.articleId),
     index("article_entities_entity_idx").on(table.entityId),
     index("article_entities_run_idx").on(table.runId),
+  ],
+);
+
+export const emailDigestPreferences = pgTable("email_digest_preferences", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  frequency: digestFrequencyEnum("frequency")
+    .notNull()
+    .default("every_three_days"),
+  lastSentAt: timestamp("last_sent_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+export const followedEntities = pgTable(
+  "followed_entities",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    entityId: uuid("entity_id")
+      .notNull()
+      .references(() => entities.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: "followed_entities_pk",
+      columns: [table.userId, table.entityId],
+    }),
+    index("followed_entities_entity_idx").on(table.entityId),
+  ],
+);
+
+export const emailDigestItems = pgTable(
+  "email_digest_items",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    entityId: uuid("entity_id")
+      .notNull()
+      .references(() => entities.id, { onDelete: "cascade" }),
+    articleId: uuid("article_id")
+      .notNull()
+      .references(() => articles.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("email_digest_items_user_entity_article_unique").on(
+      table.userId,
+      table.entityId,
+      table.articleId,
+    ),
+    index("email_digest_items_user_sent_idx").on(table.userId, table.sentAt),
   ],
 );
 

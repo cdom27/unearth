@@ -11,6 +11,7 @@ import {
 } from "@/app/_lib/db/schema";
 import { anthropic } from "./utils/ai/anthropic/anthropic";
 import { slugifyBase } from "./utils/slugify";
+import { queueEmailDigestItems } from "@/app/_lib/email-digest";
 
 const MODEL = "claude-haiku-4-5" as const;
 const MAX_TEXT_LENGTH = 18_000;
@@ -126,6 +127,11 @@ async function executeRun(run: typeof entityExtractionRuns.$inferSelect) {
       await db.insert(articleEntities).values({ runId: run.id, articleId: article.id, entityId: entity.id, mention: candidate.mention.slice(0, 500), confidence: candidate.confidence, metadata: { extractedName: candidate.name } }).onConflictDoNothing();
     }
     await db.update(entityExtractionRuns).set({ status: "completed", completedAt: new Date(), updatedAt: new Date(), metadata: { ...response.meta, candidateCount: candidates.length, inputCharacters: text.length } }).where(eq(entityExtractionRuns.id, run.id));
+    try {
+      await queueEmailDigestItems(article.id);
+    } catch (error) {
+      console.error("Unable to queue topic digest notifications:", article.id, error);
+    }
   } catch (error) {
     console.error("Entity extraction failed:", run.id, error);
     await db.update(entityExtractionRuns).set({ status: "failed", completedAt: new Date(), updatedAt: new Date(), error: error instanceof Error ? error.message.slice(0, 1000) : "Entity extraction failed" }).where(eq(entityExtractionRuns.id, run.id));
