@@ -1,4 +1,13 @@
-import { and, eq, inArray, isNull, notInArray } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lte,
+  notInArray,
+} from "drizzle-orm";
 import { db, neonSql } from "@/app/_lib/db/client";
 import {
   articles,
@@ -22,7 +31,12 @@ export async function getEmailDigestSettings(userId: string) {
       where: (row, { eq }) => eq(row.userId, userId),
     }),
     db
-      .select({ id: entities.id, name: entities.name, slug: entities.slug, type: entities.type })
+      .select({
+        id: entities.id,
+        name: entities.name,
+        slug: entities.slug,
+        type: entities.type,
+      })
       .from(followedEntities)
       .innerJoin(entities, eq(followedEntities.entityId, entities.id))
       .where(eq(followedEntities.userId, userId)),
@@ -39,13 +53,19 @@ export async function saveEmailDigestSettings(
   entityIds: string[],
 ) {
   const uniqueEntityIds = [...new Set(entityIds)];
-  if (uniqueEntityIds.length > 50) throw new Error("You can follow up to 50 entities");
+  if (uniqueEntityIds.length > 50)
+    throw new Error("You can follow up to 50 entities");
 
   const available = uniqueEntityIds.length
     ? await db
         .select({ id: entities.id })
         .from(entities)
-        .where(and(inArray(entities.id, uniqueEntityIds), isNull(entities.mergedIntoEntityId)))
+        .where(
+          and(
+            inArray(entities.id, uniqueEntityIds),
+            isNull(entities.mergedIntoEntityId),
+          ),
+        )
     : [];
   const availableIds = new Set(available.map((entity) => entity.id));
   if (uniqueEntityIds.some((id) => !availableIds.has(id))) {
@@ -73,9 +93,28 @@ export async function saveEmailDigestSettings(
     );
   await db.delete(followedEntities).where(eq(followedEntities.userId, userId));
   if (uniqueEntityIds.length) {
-    await db.insert(followedEntities).values(
-      uniqueEntityIds.map((entityId) => ({ userId, entityId })),
-    );
+    await db
+      .insert(followedEntities)
+      .values(uniqueEntityIds.map((entityId) => ({ userId, entityId })));
+
+    const windowMs = FREQUENCY_MILLISECONDS[frequency];
+    await neonSql`
+      INSERT INTO email_digest_items (user_id, entity_id, article_id)
+      SELECT follows.user_id, article_entities.entity_id, article_entities.article_id
+      FROM followed_entities AS follows
+      INNER JOIN article_entities
+        ON article_entities.entity_id = follows.entity_id
+      INNER JOIN entity_extraction_runs
+        ON entity_extraction_runs.id = article_entities.run_id
+        AND entity_extraction_runs.status = 'completed'
+      INNER JOIN articles
+        ON articles.id = article_entities.article_id
+      WHERE follows.user_id = ${userId}
+        AND articles.published_time_is_known = true
+        AND articles.published_time >= now() - (${windowMs}::bigint * interval '1 millisecond')
+        AND articles.published_time <= now()
+      ON CONFLICT (user_id, entity_id, article_id) DO NOTHING
+    `;
   }
 }
 
@@ -111,6 +150,12 @@ const FREQUENCY_MILLISECONDS: Record<DigestFrequency, number> = {
   weekly: 7 * 24 * 60 * 60 * 1000,
 };
 
+const FREQUENCY_LABELS: Record<DigestFrequency, string> = {
+  daily: "the last 24 hours",
+  every_three_days: "the last 3 days",
+  weekly: "the last 7 days",
+};
+
 export async function sendDueEmailDigests() {
   const users = await neonSql`
     SELECT preferences.user_id AS "userId", preferences.frequency,
@@ -139,10 +184,31 @@ export async function sendDueEmailDigests() {
     const lastSentAt = new Date(user.lastSentAt).getTime();
     if (now - lastSentAt < FREQUENCY_MILLISECONDS[user.frequency]) continue;
 
+    const cutoff = new Date(now - FREQUENCY_MILLISECONDS[user.frequency]);
+    const dispatchedAt = new Date(now);
+
+    // Retire old queued items so a later analysis cannot turn stale coverage
+    // into a digest item after its recency window has passed.
+    await neonSql`
+      UPDATE email_digest_items AS items
+      SET sent_at = ${dispatchedAt}
+      FROM articles
+      WHERE items.article_id = articles.id
+        AND items.user_id = ${user.userId}
+        AND items.sent_at IS NULL
+        AND (
+          articles.published_time_is_known = false
+          OR articles.published_time < ${cutoff}
+          OR articles.published_time > ${dispatchedAt}
+        )
+    `;
+
     const pending = await db
       .select({
         id: emailDigestItems.id,
         articleTitle: articles.title,
+        articleUrl: articles.url,
+        articlePublishedTime: articles.publishedTime,
         articleSlug: analyses.slug,
         entityName: entities.name,
         entitySlug: entities.slug,
@@ -150,22 +216,90 @@ export async function sendDueEmailDigests() {
       .from(emailDigestItems)
       .innerJoin(articles, eq(emailDigestItems.articleId, articles.id))
       .innerJoin(entities, eq(emailDigestItems.entityId, entities.id))
-      .innerJoin(analyses, eq(analyses.articleId, articles.id))
+      .leftJoin(analyses, eq(analyses.articleId, articles.id))
       .where(
-        and(eq(emailDigestItems.userId, user.userId), isNull(emailDigestItems.sentAt)),
-      );
+        and(
+          eq(emailDigestItems.userId, user.userId),
+          isNull(emailDigestItems.sentAt),
+          eq(articles.publishedTimeIsKnown, true),
+          gte(articles.publishedTime, cutoff),
+          lte(articles.publishedTime, dispatchedAt),
+        ),
+      )
+      .orderBy(desc(articles.publishedTime));
     if (!pending.length) continue;
 
-    const baseUrl = (process.env.NEXT_PUBLIC_APP_URL ?? "https://unearth.news").replace(/\/$/, "");
-    const items = pending
+    const baseUrl = (
+      process.env.NEXT_PUBLIC_APP_URL ?? "https://unearth.news"
+    ).replace(/\/$/, "");
+    const timeframe = FREQUENCY_LABELS[user.frequency];
+    const articlesById = new Map<
+      string,
+      {
+        ids: string[];
+        title: string;
+        url: string;
+        publishedTime: Date;
+        slug: string | null;
+        entities: Map<string, { name: string; slug: string }>;
+      }
+    >();
+    for (const item of pending) {
+      const existing = articlesById.get(item.articleUrl);
+      if (existing) {
+        existing.ids.push(item.id);
+        existing.entities.set(item.entitySlug, {
+          name: item.entityName,
+          slug: item.entitySlug,
+        });
+      } else {
+        articlesById.set(item.articleUrl, {
+          ids: [item.id],
+          title: item.articleTitle,
+          url: item.articleUrl,
+          publishedTime: item.articlePublishedTime,
+          slug: item.articleSlug,
+          entities: new Map([
+            [item.entitySlug, { name: item.entityName, slug: item.entitySlug }],
+          ]),
+        });
+      }
+    }
+    const digestArticles = [...articlesById.values()];
+    const items = digestArticles
       .map((item) => {
-        const articleUrl = `${baseUrl}/article/${encodeURIComponent(item.articleSlug)}`;
-        const topicUrl = `${baseUrl}/topics/${encodeURIComponent(item.entitySlug)}`;
-        return `<li><a href="${escapeHtml(articleUrl)}">${escapeHtml(item.articleTitle)}</a> about <a href="${escapeHtml(topicUrl)}">${escapeHtml(item.entityName)}</a></li>`;
+        const targetUrl = item.slug
+          ? `${baseUrl}/article/${encodeURIComponent(item.slug)}`
+          : `${baseUrl}/analyze?url=${encodeURIComponent(item.url)}`;
+        const matchedEntities = [...item.entities.values()]
+          .map(
+            (entity) =>
+              `<a href="${escapeHtml(`${baseUrl}/topics/${encodeURIComponent(entity.slug)}`)}">${escapeHtml(entity.name)}</a>`,
+          )
+          .join(", ");
+        const publishedDate = new Intl.DateTimeFormat("en-US", {
+          dateStyle: "medium",
+          timeZone: "UTC",
+        }).format(item.publishedTime);
+        const unanalyzedLabel = item.slug ? "" : " <em>Not analyzed yet</em>";
+        return `<li><a href="${escapeHtml(targetUrl)}">${escapeHtml(item.title)}</a>${unanalyzedLabel}<br />${matchedEntities} · Published ${publishedDate}</li>`;
       })
       .join("");
-    const textItems = pending
-      .map((item) => `${item.articleTitle} — ${item.entityName}: ${baseUrl}/article/${item.articleSlug} (topic: ${baseUrl}/topics/${item.entitySlug})`)
+    const textItems = digestArticles
+      .map((item) => {
+        const targetUrl = item.slug
+          ? `${baseUrl}/article/${encodeURIComponent(item.slug)}`
+          : `${baseUrl}/analyze?url=${encodeURIComponent(item.url)}`;
+        const matchedEntities = [...item.entities.values()]
+          .map((entity) => entity.name)
+          .join(", ");
+        const publishedDate = new Intl.DateTimeFormat("en-US", {
+          dateStyle: "medium",
+          timeZone: "UTC",
+        }).format(item.publishedTime);
+        const unanalyzedLabel = item.slug ? "" : " (not analyzed yet)";
+        return `${item.title}${unanalyzedLabel} — ${matchedEntities} — Published ${publishedDate}: ${targetUrl}`;
+      })
       .join("\n");
     const apiKey = process.env.RESEND_API_KEY;
     if (!apiKey) {
@@ -184,16 +318,25 @@ export async function sendDueEmailDigests() {
           from: "Unearth News <accounts@unearth.news>",
           to: [user.email],
           subject: "Your Unearth topic digest",
-          text: `New articles in Unearth's analyzed collection:\n\n${textItems}\n\nThese alerts reflect activity in Unearth's analyzed collection, not all news coverage.`,
-          html: `<h1>Your Unearth topic digest</h1><p>New articles in Unearth&apos;s analyzed collection:</p><ul>${items}</ul><p>These alerts reflect activity in Unearth&apos;s analyzed collection, not all news coverage.</p>`,
+          text: `Recent articles about topics you follow from ${timeframe}:\n\n${textItems}`,
+          html: `<h1>Your Unearth topic digest</h1><p>Recent articles about topics you follow from ${timeframe}:</p><ul>${items}</ul>`,
         }),
       });
-      if (!response.ok) throw new Error(`Resend request failed (${response.status})`);
+      if (!response.ok)
+        throw new Error(`Resend request failed (${response.status})`);
 
       await db
         .update(emailDigestItems)
         .set({ sentAt: new Date() })
-        .where(and(inArray(emailDigestItems.id, pending.map((item) => item.id)), isNull(emailDigestItems.sentAt)));
+        .where(
+          and(
+            inArray(
+              emailDigestItems.id,
+              digestArticles.flatMap((item) => item.ids),
+            ),
+            isNull(emailDigestItems.sentAt),
+          ),
+        );
       await db
         .update(emailDigestPreferences)
         .set({ lastSentAt: new Date(), updatedAt: new Date() })

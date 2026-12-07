@@ -1,11 +1,7 @@
 import { inArray } from "drizzle-orm";
 import { normalizeURL } from "@/app/_lib/normalize-url";
 import { db } from "@/app/_lib/db/client";
-import {
-  articles,
-  rejectedSubmissions,
-  sources,
-} from "@/app/_lib/db/schema";
+import { articles, rejectedSubmissions, sources } from "@/app/_lib/db/schema";
 import { inspectMediaSubmission } from "@/app/api/v1/articles/_lib/utils/inspect-media-submission";
 import { parseArticle } from "@/app/api/v1/articles/_lib/utils/parse-article";
 import { slugify } from "@/app/api/v1/articles/_lib/utils/slugify";
@@ -28,11 +24,16 @@ type NormalizedCandidate = ArticleIngestionCandidate & {
   normalizedUrl: string;
 };
 
-function getDateOrFallback(value: string | null | undefined) {
-  if (!value) return new Date();
+function getPublishedTime(...values: (string | null | undefined)[]) {
+  for (const value of values) {
+    if (!value) continue;
+    const date = new Date(value);
+    if (!Number.isNaN(date.getTime())) {
+      return { date, isKnown: true };
+    }
+  }
 
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? new Date() : date;
+  return { date: new Date(), isKnown: false };
 }
 
 async function recordRejection(
@@ -115,6 +116,11 @@ async function ingestCandidate(candidate: NormalizedCandidate) {
       throw new Error(`Unable to create source for ${candidate.normalizedUrl}`);
     }
 
+    const publishedTime = getPublishedTime(
+      parsedData.article.publishedTime,
+      candidate.publishedAt,
+    );
+
     await db
       .insert(articles)
       .values({
@@ -125,9 +131,8 @@ async function ingestCandidate(candidate: NormalizedCandidate) {
         byline: parsedData.article.byline || candidate.author || "",
         excerpt: parsedData.article.excerpt || candidate.excerpt || "",
         textContent: parsedData.article.textContent || "",
-        publishedTime: getDateOrFallback(
-          parsedData.article.publishedTime || candidate.publishedAt,
-        ),
+        publishedTime: publishedTime.date,
+        publishedTimeIsKnown: publishedTime.isKnown,
         keywords: parsedData.keywords || null,
         thumbnailUrl: parsedData.thumbnailURL || candidate.image || null,
       })
@@ -216,7 +221,10 @@ export async function ingestArticles(
   if (!candidates.length) return;
 
   const existingArticles = await db
-    .select({ url: articles.url })
+    .select({
+      url: articles.url,
+      publishedTimeIsKnown: articles.publishedTimeIsKnown,
+    })
     .from(articles)
     .where(
       inArray(
@@ -226,7 +234,23 @@ export async function ingestArticles(
     );
 
   const existingUrls = new Set(existingArticles.map((article) => article.url));
+  const existingByUrl = new Map(
+    existingArticles.map((article) => [article.url, article]),
+  );
+  for (const candidate of candidates) {
+    const existing = existingByUrl.get(candidate.normalizedUrl);
+    if (!existing || existing.publishedTimeIsKnown || !candidate.publishedAt)
+      continue;
+    const publishedTime = getPublishedTime(candidate.publishedAt);
+    if (!publishedTime.isKnown) continue;
+    await db
+      .update(articles)
+      .set({ publishedTime: publishedTime.date, publishedTimeIsKnown: true })
+      .where(inArray(articles.url, [candidate.normalizedUrl]));
+  }
   await runWithConcurrency(
-    candidates.filter((candidate) => !existingUrls.has(candidate.normalizedUrl)),
+    candidates.filter(
+      (candidate) => !existingUrls.has(candidate.normalizedUrl),
+    ),
   );
 }
