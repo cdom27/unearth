@@ -65,6 +65,9 @@ export const articles = pgTable(
     publishedTime: timestamp("published_time", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    publishedTimeIsKnown: boolean("published_time_is_known")
+      .notNull()
+      .default(false),
     thumbnailUrl: text("thumbnail_url"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()

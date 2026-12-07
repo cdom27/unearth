@@ -502,6 +502,13 @@ export async function analyzeArticle(url: string): Promise<AnalysisResultDTO> {
         source = newSource[0];
       }
 
+      const parsedPublishedTime = parsedData.article.publishedTime
+        ? new Date(parsedData.article.publishedTime)
+        : null;
+      const publishedTimeIsKnown = Boolean(
+        parsedPublishedTime && !Number.isNaN(parsedPublishedTime.getTime()),
+      );
+
       const newArticle = await db
         .insert(articles)
         .values({
@@ -512,9 +519,10 @@ export async function analyzeArticle(url: string): Promise<AnalysisResultDTO> {
           byline: parsedData.article.byline || "",
           excerpt: parsedData.article.excerpt || "",
           textContent: parsedData.article.textContent || "",
-          publishedTime: parsedData.article.publishedTime
-            ? new Date(parsedData.article.publishedTime)
+          publishedTime: publishedTimeIsKnown
+            ? parsedPublishedTime!
             : new Date(),
+          publishedTimeIsKnown,
           createdAt: new Date(),
           keywords: parsedData.keywords || null,
           thumbnailUrl: parsedData.thumbnailURL || null,
