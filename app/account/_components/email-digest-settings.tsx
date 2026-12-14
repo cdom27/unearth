@@ -7,9 +7,12 @@ type DigestFrequency = "daily" | "every_three_days" | "weekly";
 type DigestEntity = { id: string; name: string; slug: string; type: string };
 
 const frequencies: { value: DigestFrequency; label: string }[] = [
-  { value: "daily", label: "Every day" },
-  { value: "every_three_days", label: "Every three days" },
-  { value: "weekly", label: "Once a week" },
+  { value: "daily", label: "Every day · articles from the last 3 days" },
+  {
+    value: "every_three_days",
+    label: "Every three days · articles from the last 7 days",
+  },
+  { value: "weekly", label: "Once a week · articles from the last 14 days" },
 ];
 
 export default function EmailDigestSettings({

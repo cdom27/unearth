@@ -163,6 +163,20 @@ export const digestFrequencyEnum = pgEnum("digest_frequency", [
   "every_three_days",
   "weekly",
 ]);
+export const digestItemStatusEnum = pgEnum("digest_item_status", [
+  "pending",
+  "sending",
+  "sent",
+  "expired",
+  "removed",
+  "unknown",
+]);
+export const digestDeliveryStatusEnum = pgEnum("digest_delivery_status", [
+  "sending",
+  "sent",
+  "failed",
+  "unknown",
+]);
 export const ENTITY_TYPES = entityTypeEnum.enumValues;
 export type EntityType = (typeof ENTITY_TYPES)[number];
 export const entityExtractionStatusEnum = pgEnum("entity_extraction_status", [
@@ -342,6 +356,39 @@ export const followedEntities = pgTable(
   ],
 );
 
+export const emailDigestDeliveries = pgTable(
+  "email_digest_deliveries",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    status: digestDeliveryStatusEnum("status").notNull().default("sending"),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    recipientEmail: text("recipient_email").notNull(),
+    subject: text("subject").notNull(),
+    textBody: text("text_body").notNull(),
+    htmlBody: text("html_body").notNull(),
+    providerMessageId: text("provider_message_id"),
+    attempts: integer("attempts").notNull().default(0),
+    lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("email_digest_deliveries_user_status_idx").on(
+      table.userId,
+      table.status,
+    ),
+  ],
+);
+
 export const emailDigestItems = pgTable(
   "email_digest_items",
   {
@@ -349,24 +396,44 @@ export const emailDigestItems = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
-    entityId: uuid("entity_id")
-      .notNull()
-      .references(() => entities.id, { onDelete: "cascade" }),
     articleId: uuid("article_id")
       .notNull()
       .references(() => articles.id, { onDelete: "cascade" }),
+    deliveryId: uuid("delivery_id").references(() => emailDigestDeliveries.id, {
+      onDelete: "set null",
+    }),
+    status: digestItemStatusEnum("status").notNull().default("pending"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
     sentAt: timestamp("sent_at", { withTimezone: true }),
   },
   (table) => [
-    uniqueIndex("email_digest_items_user_entity_article_unique").on(
+    uniqueIndex("email_digest_items_user_article_unique").on(
       table.userId,
-      table.entityId,
       table.articleId,
     ),
-    index("email_digest_items_user_sent_idx").on(table.userId, table.sentAt),
+    index("email_digest_items_user_status_idx").on(table.userId, table.status),
+    index("email_digest_items_delivery_idx").on(table.deliveryId),
+  ],
+);
+
+export const emailDigestItemEntities = pgTable(
+  "email_digest_item_entities",
+  {
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => emailDigestItems.id, { onDelete: "cascade" }),
+    entityId: uuid("entity_id")
+      .notNull()
+      .references(() => entities.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    primaryKey({
+      name: "email_digest_item_entities_pk",
+      columns: [table.itemId, table.entityId],
+    }),
+    index("email_digest_item_entities_entity_idx").on(table.entityId),
   ],
 );
 
